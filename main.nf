@@ -1,0 +1,111 @@
+nextflow.enable.types = true
+
+// mafft and ortho in different container
+// gffread
+// eggnog
+
+params {
+    // one row per taxon: clade, taxon, lifestyle, busco_lineage, reference_only, max_genomes
+    input: Path     = "${projectDir}/input/genomes.tsv"
+    genomes: String = "${projectDir}/input/genomes/*.fna"
+    odb: String     = 'odb12.2'
+}
+
+
+// NCBI metadata for one taxon (= one row of genomes.tsv)
+process download_summary {
+    tag "${meta.taxon}"
+
+    input:
+    meta: Map
+
+    output:
+    tuple(meta, file("${meta.taxon.replace(' ', '_')}.json"))
+
+    script:
+    def reference = meta.reference_only == 'true' ? '--reference' : ''
+    // quotes around taxon: "Buchnera aphidicola" would otherwise split into two args
+    """
+    datasets summary genome taxon "${meta.taxon}" \\
+        --assembly-level complete \\
+        --annotated \\
+        --assembly-source refseq \\
+        ${reference} \\
+        --limit ${meta.max_genomes} \\
+        > ${meta.taxon.replace(' ', '_')}.json
+    """
+}
+
+
+// compleasm is a tool that's similar to busco and runs on the same database
+process compleasm_db {
+    tag "${lineage}_${params.odb}"
+
+    input:
+    lineage: String
+
+    output:
+    file("${lineage}_${params.odb}")
+
+    script:
+    // compleasm always pulls eukaryota + placement_files too — keep only our lineage
+    """
+    compleasm download -L mb_downloads --odb ${params.odb} ${lineage}
+    mv mb_downloads/${lineage}_${params.odb} .
+    rm -rf mb_downloads
+    """
+}
+
+
+process compleasm {
+    tag "${genome.baseName}"
+    cpus 4
+
+    input:
+    genome: Path
+    lineage: String
+    lineage_db: Path
+
+    output:
+    file("${genome.baseName}_${lineage}")
+
+    script:
+    // -L must point at the folder *containing* <lineage>_<odb>
+    """
+    mkdir lib && ln -s \$(realpath ${lineage_db}) lib/
+    compleasm run \\
+        -a ${genome} \\
+        -o ${genome.baseName}_${lineage} \\
+        -l ${lineage} \\
+        --odb ${params.odb} \\
+        -L lib \\
+        -t ${task.cpus}
+    """
+}
+
+
+workflow {
+    main:
+    taxa_ch = channel.fromList(params.input.splitCsv(header: true, sep: '\t'))
+
+    summary_ch = download_summary(taxa_ch)
+
+    // one lineage for now; per-genome lineage once genomes carry clade metadata
+    // narazie jeden lineage, potem 
+    lineage  = 'enterobacterales'
+    db       = compleasm_db(lineage)
+    busco_ch = compleasm(channel.fromPath(params.genomes), lineage, db)
+
+    publish:
+    summaries = summary_ch
+    busco     = busco_ch
+}
+
+output {
+    summaries {
+        path { meta, _json -> "summaries/${meta.clade}" }
+    }
+    busco {
+        path 'compleasm'
+    }
+}
