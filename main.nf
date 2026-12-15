@@ -81,6 +81,14 @@ process compleasm {
     """
 }
 
+process stats {
+  input:
+    genom: Path
+  output:
+    file ('${lineage}_summary.tsv')
+  script:
+    ```seqkit stats -a -T $genom > ${lineage}_summary.tsv```
+}
 
 workflow {
     main:
@@ -96,6 +104,8 @@ workflow {
     db       = compleasm_db(lineage)
 
     compleasm_ch = compleasm(channel.fromPath(params.genomes), lineage, db)
+
+    stats_ch = stats(params.genomes)
 
     publish:
     summaries = summary_ch
