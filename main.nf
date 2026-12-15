@@ -97,6 +97,36 @@ process stats {
         """
 }
 
+process fasttree {
+    
+    container: "fasttree 2.1"
+
+    input:
+      alignment: Path
+      lineage: String
+    output:
+        file('${lineage}_tree.nwk'}
+
+    script:
+    """
+    fasttree  -gamma -gtr -nt $alignment \\
+        > ${lineage}_tree.nwk
+    """
+}
+
+process mafft {
+  container: "kontener z mafft"
+  
+  input:
+    genome: Path
+    lineage: String
+  output:
+    file('${lineage}_aligned.fasta')
+  script:
+   ```mafft $genome > ${lineage}_aligned.fasta
+   ```
+}
+
 workflow {
     main:
     taxa_ch = channel.fromList(params.input.splitCsv(header: true, sep: '\t'))
@@ -113,6 +143,10 @@ workflow {
     compleasm_ch = compleasm(channel.fromPath(params.genomes), lineage, db)
 
     stats_ch = stats(channel.fromPath(params.genomes))
+
+    algn_ch = mafft(channel.fromPath(params.genomes), lineage)
+
+    tree_ch = fasttree(algn_ch, lineage)
 
     publish:
     summaries = summary_ch
