@@ -1,0 +1,6 @@
+clade	taxon	lifestyle	busco_lineage	reference_only	max_genomes
+Enterobacterales	Buchnera aphidicola	endosymbiont	enterobacterales	false	5
+Enterobacterales	Escherichia coli	free-living	enterobacterales	true	2
+Flavobacteriales	Candidatus Karelsulcia	endosymbiont	flavobacteriia	false	5
+Flavobacteriales	Blattabacterium	endosymbiont	flavobacteriia	false	5
+Flavobacteriales	Flavobacterium johnsoniae	free-living	flavobacteriia	false	2
