@@ -6,9 +6,9 @@ nextflow.enable.types = true
 
 params {
     // one row per taxon: clade, taxon, lifestyle, busco_lineage, reference_only, max_genomes
-    input: Path     = "${projectDir}/input/genomes.tsv"
+    input: Path = "${projectDir}/input/genomes.tsv"
     genomes: String = "${projectDir}/input/genomes/*.fna"
-    odb: String     = 'odb12.2'
+    odb: String = 'odb12.2'
 }
 
 
@@ -94,11 +94,11 @@ workflow {
     // narazie jeden lineage, potem 
     lineage  = 'enterobacterales'
     db       = compleasm_db(lineage)
-    busco_ch = compleasm(channel.fromPath(params.genomes), lineage, db)
+    compleasm_ch = compleasm(channel.fromPath(params.genomes), lineage, db)
 
     publish:
     summaries = summary_ch
-    busco     = busco_ch
+    busco     = compleasm_ch
 }
 
 output {
