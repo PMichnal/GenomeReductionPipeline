@@ -123,8 +123,8 @@ process mafft {
   output:
     file('${lineage}_aligned.fasta')
   script:
-   ```mafft $genome > ${lineage}_aligned.fasta
-   ```
+   """mafft $genome > ${lineage}_aligned.fasta
+   """
 }
 
 workflow {
