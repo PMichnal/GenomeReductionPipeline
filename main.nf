@@ -50,7 +50,7 @@ process compleasm_db {
     script:
     // compleasm always pulls eukaryota + placement_files too — keep only our lineage
     """
-    compleasm download -L mb_downloads --odb ${params.odb} ${lineage}
+    compleasm download --odb ${params.odb} ${lineage}
     """
 }
 
@@ -76,18 +76,25 @@ process compleasm {
         -o ${genome.baseName}_${lineage} \\
         -l ${lineage} \\
         --odb ${params.odb} \\
-        -L "md_downloads" \\
+        -L db/compleasm \\
         -t ${task.cpus}
     """
 }
 
 process stats {
-  input:
-    genom: Path
-  output:
-    file ('${lineage}_summary.tsv')
-  script:
-    ```seqkit stats -a -T $genom > ${lineage}_summary.tsv```
+    // should take a lineage and calculates a lineage summary
+    // now makes a pooled over lineages
+
+    input:
+        genome: Path
+        //lineage: String
+
+    output:
+        file ('global_summary.tsv')
+    script:
+        """
+        seqkit stats -a -T $genome > global_summary.tsv
+        """
 }
 
 workflow {
@@ -101,16 +108,17 @@ workflow {
     
     //lineage  = taxa_ch.map { row -> row.busco_lineage }
     lineage = 'enterobacterales'
-    db       = compleasm_db(lineage)
+    db      = compleasm_db(lineage)
 
     compleasm_ch = compleasm(channel.fromPath(params.genomes), lineage, db)
 
-    stats_ch = stats(params.genomes)
+    stats_ch = stats(channel.fromPath(params.genomes))
 
     publish:
     summaries = summary_ch
     compleasm = compleasm_ch
     db = db
+    stats = stats_ch
 }
 
 output {
@@ -121,4 +129,5 @@ output {
         path 'compleasm'
     }
     db { path 'db '}
+    stats {path 'stats' }
 }
