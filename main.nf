@@ -105,7 +105,7 @@ process fasttree {
       alignment: Path
       lineage: String
     output:
-        file('${lineage}_tree.nwk'}
+        file('${lineage}_tree.nwk')
 
     script:
     """
