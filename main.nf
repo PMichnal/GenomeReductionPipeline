@@ -51,8 +51,6 @@ process compleasm_db {
     // compleasm always pulls eukaryota + placement_files too — keep only our lineage
     """
     compleasm download -L mb_downloads --odb ${params.odb} ${lineage}
-    mv mb_downloads/${lineage}_${params.odb} .
-    rm -rf mb_downloads
     """
 }
 
@@ -72,13 +70,13 @@ process compleasm {
     script:
     // -L must point at the folder *containing* <lineage>_<odb>
     """
-    mkdir lib && ln -s \$(realpath ${lineage_db}) lib/
+    #mkdir lib && ln -s \$(realpath ${lineage_db}) lib/
     compleasm run \\
         -a ${genome} \\
         -o ${genome.baseName}_${lineage} \\
         -l ${lineage} \\
         --odb ${params.odb} \\
-        -L lib \\
+        -L "md_downloads" \\
         -t ${task.cpus}
     """
 }
@@ -92,20 +90,25 @@ workflow {
 
     // one lineage for now; per-genome lineage once genomes carry clade metadata
     // narazie jeden lineage, potem 
-    lineage  = 'enterobacterales'
+    
+    //lineage  = taxa_ch.map { row -> row.busco_lineage }
+    lineage = 'enterobacterales'
     db       = compleasm_db(lineage)
+
     compleasm_ch = compleasm(channel.fromPath(params.genomes), lineage, db)
 
     publish:
     summaries = summary_ch
-    busco     = compleasm_ch
+    compleasm = compleasm_ch
+    db = db
 }
 
 output {
     summaries {
         path { meta, _json -> "summaries/${meta.clade}" }
     }
-    busco {
+    compleasm {
         path 'compleasm'
     }
+    db { path 'db '}
 }
