@@ -154,6 +154,23 @@ process orthofinder {
     """
 }
 
+process plot_tree {
+    input:
+    tree: Path
+
+    output:
+    file('tree.pdf')
+
+    script:
+    """
+    #!/usr/bin/env Rscript
+    library(ggtree)
+    t <- read.tree("${tree}")
+    p <- ggtree(t) + geom_tiplab()
+    ggsave("tree.pdf", p, width = 8, height = 6)
+    """
+}
+
 workflow {
     main:
     taxa_ch = channel.fromList(params.input.splitCsv(header: true, sep: '\t'))
@@ -184,6 +201,7 @@ workflow {
     of_ch = orthofinder(genome_ch.map { _meta, _fna, _gff, faa -> faa }.collect())
 
     tree_ch = fasttree(of_ch.aln)
+    tree_plot_ch = plot_tree(tree_ch)
 
     publish:
     summaries = summary_ch
@@ -192,6 +210,7 @@ workflow {
     orthologs = of_ch.sco
     alignment = of_ch.aln
     tree = tree_ch
+    tree_plot = tree_plot_ch
     db = db
     stats = stats_ch
 }
@@ -209,6 +228,7 @@ output {
     orthologs { path 'orthofinder' }
     alignment { path 'orthofinder' }
     tree { path 'tree' }
+    tree_plot {path 'tree' }
     db { path 'db '}
     stats {path 'stats' }
 }
