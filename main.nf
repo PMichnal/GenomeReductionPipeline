@@ -240,8 +240,10 @@ workflow {
 
     tree_ch = fasttree(of_ch.aln)
 
+    
+
     eggnog_ch = eggnogmapper(
-        channel.fromPath(params.genomes),channel.of(tuple($id, file(params.egg_db))), 
+        channel.fromPath(params.genomes),channel.of(tuple(val ("--dmnd_db"), file(params.egg_db))), 
         channel.fromList(params.egg_db_dir))
 
     publish:
