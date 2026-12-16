@@ -36,6 +36,26 @@ process download_summary {
     """
 }
 
+process download_genome {
+    tag "${accession}" //tag on the screen, observing the process
+
+    input:
+    tuple(meta: Map, accession: String)
+
+    output:
+    tuple(meta, file("${accession}.fna"), file("${accession}.gff"), file("${accession}.faa"))
+
+    script:
+    """
+    datasets download genome accession ${accession} \\
+        --include genome,protein,gff3 \\
+        --filename ${accession}.zip
+    python -m zipfile -e ${accession}.zip .
+    mv ncbi_dataset/data/${accession}/*_genomic.fna ${accession}.fna
+    mv ncbi_dataset/data/${accession}/genomic.gff ${accession}.gff
+    mv ncbi_dataset/data/${accession}/protein.faa ${accession}.faa
+    """
+}
 
 // compleasm is a tool that's similar to busco and runs on the same database
 process compleasm_db {
@@ -48,35 +68,31 @@ process compleasm_db {
     file("${lineage}_${params.odb}")
 
     script:
-    // compleasm always pulls eukaryota + placement_files too — keep only our lineage
+    // compleasm always pulls eukaryota + placement_files too - keep only our lineage
     """
-    compleasm download --odb ${params.odb} ${lineage}
+    compleasm download -L ${lineage}_${params.odb} --odb ${params.odb} ${lineage}
     """
 }
 
 
 process compleasm {
-    tag "${genome.baseName}"
+    tag "${proteins.baseName}"
     cpus 4
 
     input:
-    genome: Path
-    lineage: String
-    lineage_db: Path
+    tuple(lineage: String, proteins: Path, lineage_db: Path)
 
     output:
-    file("${genome.baseName}_${lineage}")
+    file("${proteins.baseName}_${lineage}")
 
     script:
-    // -L must point at the folder *containing* <lineage>_<odb>
     """
-    #mkdir lib && ln -s \$(realpath ${lineage_db}) lib/
-    compleasm run \\
-        -a ${genome} \\
-        -o ${genome.baseName}_${lineage} \\
+    compleasm protein \\
+        -p ${proteins} \\
+        -o ${proteins.baseName}_${lineage} \\
         -l ${lineage} \\
         --odb ${params.odb} \\
-        -L db/compleasm \\
+        -L ${lineage_db} \\
         -t ${task.cpus}
     """
 }
@@ -86,45 +102,56 @@ process stats {
     // now makes a pooled over lineages
 
     input:
-        genome: Path
+        genomes: Bag<Path>
         //lineage: String
 
     output:
         file ('global_summary.tsv')
     script:
         """
-        seqkit stats -a -T $genome > global_summary.tsv
+        seqkit stats -a -T \$(realpath ${genomes.join(' ')}) > global_summary.tsv
         """
 }
 
 process fasttree {
-    
-    container: "fasttree 2.1"
+    label 'cont2'
 
     input:
-      alignment: Path
-      lineage: String
+    alignment: Path
+
     output:
-        file('${lineage}_tree.nwk')
+    file('species_tree.nwk')
 
     script:
     """
-    fasttree  -gamma -gtr -nt $alignment \\
-        > ${lineage}_tree.nwk
+    fasttree -lg -gamma ${alignment} > species_tree.nwk
     """
 }
 
-process mafft {
-  container: "kontener z mafft"
-  
-  input:
-    genome: Path
-    lineage: String
-  output:
-    file('${lineage}_aligned.fasta')
-  script:
-   """mafft $genome > ${lineage}_aligned.fasta
-   """
+// single-copy orthologs shared by all proteomes
+process orthofinder {
+    label 'cont2'
+    cpus 6
+
+    input:
+    proteomes: Bag<Path>
+
+    output:
+    sco = file('Single_Copy_Ortholog_Sequences')
+    aln = file('SpeciesTreeAlignment.fa')
+
+    script:
+    """
+    mkdir proteomes
+    ln -s \$(realpath ${proteomes.join(' ')}) proteomes/
+    orthofinder -f proteomes -o of -n run -A mafft -t ${task.cpus}
+    mv of/Results_run/Single_Copy_Ortholog_Sequences .
+    
+    # changing internal orthofinder names to the species names
+    w=of/Results_run/WorkingDirectory
+    awk -F': ' 'NR==FNR {sub(/\\.faa\$/,"",\$2); id[\$1]=\$2; next} /^>/ {print ">" id[substr(\$0,2)]; next} 1' \\
+        \$w/SpeciesIDs.txt \$w/Alignments_ids/SpeciesTreeAlignment.fa > SpeciesTreeAlignment.fa
+    """
 }
 
 workflow {
@@ -133,24 +160,38 @@ workflow {
 
     summary_ch = download_summary(taxa_ch)
 
-    // one lineage for now; per-genome lineage once genomes carry clade metadata
-    // narazie jeden lineage, potem 
-    
-    //lineage  = taxa_ch.map { row -> row.busco_lineage }
-    lineage = 'enterobacterales'
-    db      = compleasm_db(lineage)
+    acc_ch = summary_ch.flatMap { meta, json ->
+        def data = new groovy.json.JsonSlurper().parse(json) as Map
+        data.reports.collect { r -> tuple(meta, r.accession) }
+    }
 
-    compleasm_ch = compleasm(channel.fromPath(params.genomes), lineage, db)
+    genome_ch = download_genome(acc_ch)
 
-    stats_ch = stats(channel.fromPath(params.genomes))
+    // one db download per distinct lineage, then pair each proteome with lineage
+    db = compleasm_db(taxa_ch.map { row -> row.busco_lineage }.unique())
 
-    algn_ch = mafft(channel.fromPath(params.genomes), lineage)
+    compleasm_ch = compleasm(
+        genome_ch
+            .map { meta, _fna, _gff, faa -> tuple(meta.busco_lineage, faa) }
+            .combine(db)
+            .filter { lin, _faa, lin_db -> lin_db.name == "${lin}_${params.odb}" }
+    )
 
-    tree_ch = fasttree(algn_ch, lineage)
+    stats_ch = stats(
+            genome_ch.map { _meta, _fna, _gff, faa -> faa }.collect()
+    )
+
+    of_ch = orthofinder(genome_ch.map { _meta, _fna, _gff, faa -> faa }.collect())
+
+    tree_ch = fasttree(of_ch.aln)
 
     publish:
     summaries = summary_ch
+    genomes = genome_ch
     compleasm = compleasm_ch
+    orthologs = of_ch.sco
+    alignment = of_ch.aln
+    tree = tree_ch
     db = db
     stats = stats_ch
 }
@@ -159,9 +200,15 @@ output {
     summaries {
         path { meta, _json -> "summaries/${meta.clade}" }
     }
+    genomes {
+        path { meta, _fna, _gff, _faa -> "genomes/${meta.clade}" }
+    }
     compleasm {
         path 'compleasm'
     }
+    orthologs { path 'orthofinder' }
+    alignment { path 'orthofinder' }
+    tree { path 'tree' }
     db { path 'db '}
     stats {path 'stats' }
 }
