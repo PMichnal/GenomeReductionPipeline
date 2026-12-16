@@ -178,7 +178,7 @@ process eggnogmapper {
     label 'process_high'
 
     input:
-    tuple val(meta), path(fasta)
+    tuple(meta: Map, fasta: Path)
     tuple val(search_mode), path(db)
     path(eggnog_data_dir)
 
