@@ -9,6 +9,8 @@ params {
     input: Path = "${projectDir}/input/genomes.tsv"
     genomes: String = "${projectDir}/input/genomes/*.fna"
     odb: String = 'odb12.2'
+    egg_db: Path = "${projectDir}/eggnog/db.dmnd"
+    egg_db_dir: Path = "${projectDir}/eggnog"
 }
 
 
@@ -171,6 +173,57 @@ process plot_tree {
     """
 }
 
+process eggnogmapper {
+    tag "$meta.id"
+    label 'process_high'
+
+    input:
+    tuple val(meta), path(fasta)
+    tuple val(search_mode), path(db)
+    path(eggnog_data_dir)
+
+    output:
+    tuple val(meta), path("*.emapper.annotations")   , emit: annotations
+    // emapper.py --version reports the enclosing repository's git tag when the package sits inside one, as it does under conda.
+    tuple val("${task.process}"), val('eggnog-mapper'), eval('python -c "from importlib.metadata import version; import sys; print(version(sys.argv[1]))" eggnog-mapper'), topic: versions, emit: versions_eggnogmapper
+
+    when:
+    task.ext.when == null || task.ext.when
+
+    script:
+    def args          = task.ext.args   ?: ''
+    def prefix        = task.ext.prefix ?: "${meta.id}"
+    def is_compressed = fasta.extension == '.gz'
+    def fasta_name    = is_compressed ? fasta.baseName : "$fasta"
+    def db_flags = ['diamond': '--dmnd_db', 'novel_fams': '--dmnd_db', 'mmseqs': '--mmseqs_db', 'hmmer': '--database', 'no_search': '--annotate_hits_table', 'cache': '--cache']
+    def db_path  = (db instanceof Path && db.isDirectory()) ? "${db}/${db.name}"                    : "$db"
+    def db_arg   = db && db_flags[search_mode]              ? "${db_flags[search_mode]} ${db_path}" : ''
+    def dbmem    = task.memory.toMega() > 40000             ? '--dbmem'                             : ''
+    """
+    if [ "$is_compressed" == "true" ]; then
+        gzip -c -d $fasta > $fasta_name
+    fi
+
+    emapper.py \\
+        $args \\
+        --cpu ${task.cpus} \\
+        -i ${fasta_name} \\
+        --data_dir ${eggnog_data_dir} \\
+        -m ${search_mode} \\
+        $db_arg \\
+        ${dbmem} \\
+        --output ${prefix}
+    """
+
+    stub:
+    def prefix = task.ext.prefix ?: "${meta.id}"
+    """
+    echo $args
+
+    touch ${prefix}.emapper.annotations
+    """
+}
+
 workflow {
     main:
     taxa_ch = channel.fromList(params.input.splitCsv(header: true, sep: '\t'))
@@ -202,6 +255,10 @@ workflow {
 
     tree_ch = fasttree(of_ch.aln)
     tree_plot_ch = plot_tree(tree_ch)
+
+    eggnog_ch = eggnogmapper(
+        channel.fromPath(params.genomes),channel.of(tuple($id, file(params.egg_db))), 
+        channel.fromList(params.egg_db_dir))
 
     publish:
     summaries = summary_ch
