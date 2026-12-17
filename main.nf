@@ -262,6 +262,20 @@ process plot_genomes {
     """
 }
 
+// KEGG pathways kept in every genome, relative to the clade reference
+process plot_heatmap {
+    input:
+    annotation_long: Path
+
+    output:
+    file('pathway_heatmap.pdf')
+
+    script:
+    """
+    heatmap.R ${annotation_long}
+    """
+}
+
 // one pdf per clade: genome size vs GC (all genomes), the clade's tree and GO enrichment
 process report {
     tag "${clade}"
@@ -269,13 +283,14 @@ process report {
     input:
     tuple(clade: String, tree: Path, enrichment: Path)
     genome_plot: Path
+    heatmap: Path
 
     output:
     file("${clade}_report.pdf")
 
     script:
     """
-    pdfunite ${genome_plot} ${tree} ${enrichment} ${clade}_report.pdf
+    pdfunite ${genome_plot} ${tree} ${heatmap} ${enrichment} ${clade}_report.pdf
     """
 }
 
@@ -341,6 +356,7 @@ workflow {
     enrichment_ch = enrichment(paired_ch, long_ch)
 
     genome_plot_ch = plot_genomes(stats_ch, long_ch)
+    heatmap_ch = plot_heatmap(long_ch)
 
     // (clade, tree pdf, enrichment pdf)
     report_ch = report(
@@ -348,13 +364,15 @@ workflow {
             .map { clade, tree -> tuple(clade, tree) }
             .combine(enrichment_ch.map { _clade, _tsv, pdf -> pdf })
             .filter { clade, _tree, enr -> enr.name == "${clade}_go_enrichment.pdf" },
-        genome_plot_ch
+        genome_plot_ch,
+        heatmap_ch
     )
 
     publish:
     summaries = summary_ch
     tree_plot = tree_plot_ch
     genome_plot = genome_plot_ch
+    heatmap = heatmap_ch
     enrichment = enrichment_ch.map { clade, _tsv, pdf -> tuple(clade, pdf) }
     report = report_ch
 }
@@ -367,6 +385,7 @@ output {
         path { clade, _pdf -> "plots/${clade}" }
     }
     genome_plot { path 'plots' }
+    heatmap { path 'plots' }
     enrichment {
         path { clade, _pdf -> "plots/${clade}" }
     }
