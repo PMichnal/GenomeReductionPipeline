@@ -1,3 +1,3 @@
-clade	taxon	lifestyle	busco_lineage	reference_only	max_genomes
-Enterobacterales	Buchnera aphidicola	endosymbiont	enterobacterales	false	2
-Enterobacterales	Escherichia coli	free-living	enterobacterales	true	2
+clade	taxon	label	lifestyle	busco_lineage	reference_only	max_genomes	kegg	uniprot
+Enterobacterales	Buchnera aphidicola	B.aphi	endosymbiont	enterobacterales	false	3	-	-
+Enterobacterales	511145	E.coli	free-living	enterobacterales	true	1	eco	UP000000625

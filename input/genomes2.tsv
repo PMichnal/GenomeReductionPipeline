@@ -1,0 +1,5 @@
+clade	taxon	label	lifestyle	busco_lineage	reference_only	max_genomes	kegg	uniprot
+Enterobacterales	Buchnera aphidicola	B.aphi	endosymbiont	enterobacterales	false	3	-	-
+Enterobacterales	511145	E.coli	free-living	enterobacterales	true	1	eco	UP000000625
+Flavobacteriales	376686	F.john	free-living	flavobacteriia	true	1	fjo	UP000006694
+Flavobacteriales	Karelsulcia muelleri	K.muel	endosymbiont	flavobacteriia	false	3	-	-

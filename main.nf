@@ -5,7 +5,7 @@ nextflow.enable.types = true
 // eggnog
 
 params {
-    // one row per taxon: clade, taxon, lifestyle, busco_lineage, reference_only, max_genomes, kegg, uniprot
+    // one row per taxon: clade, taxon, label, lifestyle, busco_lineage, reference_only, max_genomes, kegg, uniprot
     input: Path = "${projectDir}/input/genomes.tsv"
     genomes: String = "${projectDir}/input/genomes/*.fna"
     odb: String = 'odb12.2'
@@ -43,7 +43,8 @@ process download_genome {
     tuple(meta: Map, accession: String)
 
     output:
-    tuple(meta, file("${accession}.fna"), file("${accession}.gff"), file("${accession}.faa"))
+    // files are named <label>_<accession> for plots
+    tuple(meta, file("${meta.label}_${accession}.fna"), file("${meta.label}_${accession}.gff"), file("${meta.label}_${accession}.faa"))
 
     script:
     """
@@ -51,9 +52,9 @@ process download_genome {
         --include genome,protein,gff3 \\
         --filename ${accession}.zip
     python -m zipfile -e ${accession}.zip .
-    mv ncbi_dataset/data/${accession}/*_genomic.fna ${accession}.fna
-    mv ncbi_dataset/data/${accession}/genomic.gff ${accession}.gff
-    mv ncbi_dataset/data/${accession}/protein.faa ${accession}.faa
+    mv ncbi_dataset/data/${accession}/*_genomic.fna ${meta.label}_${accession}.fna
+    mv ncbi_dataset/data/${accession}/genomic.gff ${meta.label}_${accession}.gff
+    mv ncbi_dataset/data/${accession}/protein.faa ${meta.label}_${accession}.faa
     """
 }
 
@@ -164,7 +165,7 @@ process plot_tree {
     tuple(clade: String, tree: Path)
 
     output:
-    tuple(clade, file('tree.pdf'))
+    tuple(clade, file("${clade}_tree.pdf"))
 
     script:
     """
@@ -172,12 +173,11 @@ process plot_tree {
     library(ggtree)
     t <- read.tree("${tree}")
     p <- ggtree(t) + geom_tiplab()
-    ggsave("tree.pdf", p, width = 8, height = 6)
+    ggsave("${clade}_tree.pdf", p, width = 8, height = 6)
     """
 }
 
 // KEGG pathway + GO annotation for clade reference
-// KO from KEGG, GO from UniProt
 process download_annotation {
     tag "${meta.kegg}"
     maxForks 1   // avoid http errors
@@ -191,50 +191,11 @@ process download_annotation {
 
     script:
     """
-    #!/usr/bin/env python3
-    import urllib.request
-
-    def fetch(url):
-        return urllib.request.urlopen(url).read().decode().splitlines()
-
-    # 1. KEGG gene -> pathways   ("eco:b0114<TAB>path:eco00010")
-    #    eco00010 / fjo00010 -> map00010 to share ids
-    pathway = {}
-    for line in fetch("https://rest.kegg.jp/link/pathway/${meta.kegg}"):
-        gene, p = line.split('\\t')
-        p = 'map' + p[-5:]
-        pathway.setdefault(gene.split(':')[1], []).append(p)
-
-    # 2. KEGG gene -> GO terms, from UniProt
-    # ("eco:b1109;ecj:JW1095;<TAB>GO:0005886; GO:0008137")
-    go = {}
-    for line in fetch("https://rest.uniprot.org/uniprotkb/stream?query=proteome:${meta.uniprot}&fields=xref_kegg,go_id&format=tsv")[1:]:
-        kegg_ids, terms = line.split('\\t')
-        for k in kegg_ids.split(';'):
-            if k.startswith('${meta.kegg}:') and terms:
-                go[k.split(':')[1]] = terms.replace(' ', '')
-
-    # KEGG/UniProt use gene ids (b0001, Fjoh_0001)
-    # orthooinder uses protein ids (NP_..., WP_...)
-    kegg_id = {}   # gene -> KEGG id
-    with open("${meta.clade}.${gff.baseName}.ref.tsv", 'w') as f:
-        print('protein\\tpathway\\tgo', file=f)
-        for line in open("${gff}"):
-            if line.startswith('#'):
-                continue
-            col = line.split('\\t')
-            attr = dict(a.split('=', 1) for a in col[8].strip().split(';'))
-            if col[2] == 'gene':
-                kegg_id[attr['ID']] = attr.get('old_locus_tag', attr.get('locus_tag'))
-            if col[2] == 'CDS' and 'protein_id' in attr:
-                k = kegg_id[attr['Parent']]
-                if k in pathway or k in go:
-                    print(attr['protein_id'], ','.join(pathway.get(k, [])), go.get(k, ''), sep='\\t', file=f)
+    download_annotation.py ${meta.kegg} ${meta.uniprot} ${gff} ${meta.clade}.${gff.baseName}.ref.tsv
     """
 }
 
-// copy the clade's reference annotation onto every genome of that clade through orthofinder
-// !!! a protein with several annotated orthologs takes the first one
+// copy the clade's reference annotation onto every genome of that clade
 process transfer_annotation {
     tag "${clade}"
 
@@ -245,38 +206,14 @@ process transfer_annotation {
     tuple(clade, files('*.annotation.tsv'))
 
     script:
+    // ref.name = <clade>.<accession>.ref.tsv
+    def ref_acc = ref.name.replace("${clade}.", '').replace('.ref.tsv', '')
     """
-    #!/usr/bin/env python3
-    import gzip
-
-    # reference table is named <clade>.<accession>.ref.tsv
-    ref_acc = "${ref.name}".removeprefix("${clade}.").removesuffix('.ref.tsv')
-
-    ann = {}   # reference protein -> (pathway, go)
-    for line in open("${ref}").read().splitlines()[1:]:
-        protein, pathway, go = line.split('\\t')
-        ann[protein] = (pathway, go)
-
-    # refernece doesn't need transfer
-    result = {ref_acc: dict(ann)}   # genome -> {protein -> (pathway, go)}
-
-    # Orthologs/<ref>.tsv.gz: Orthogroup, Species, <ref genes>, <orthologs in Species>
-    for line in gzip.open(f"${orthologs}/{ref_acc}.tsv.gz", 'rt').read().splitlines()[1:]:
-        _og, species, ref_genes, target_genes = line.split('\\t')
-        for t in target_genes.split(', '):
-            for r in ref_genes.split(', '):
-                if r in ann:
-                    result.setdefault(species, {}).setdefault(t, ann[r])
-
-    for genome, proteins in result.items():
-        with open(f"{genome}.annotation.tsv", 'w') as f:
-            print('protein\\tpathway\\tgo', file=f)
-            for protein, (pathway, go) in proteins.items():
-                print(protein, pathway, go, sep='\\t', file=f)
+    transfer_annotation.py ${ref_acc} ${ref} ${orthologs}
     """
 }
 
-// long format for the heatmap: one row per genome and pathway/GO term
+// long table: one row per genome and pathway/GO term
 process merge_annotation {
     input:
     annotations: Bag<Path>
@@ -287,31 +224,58 @@ process merge_annotation {
 
     script:
     """
-    #!/usr/bin/env python3
-    import os
-    from collections import Counter
+    merge_annotation.py '${genomes.join(';')}' ${annotations.join(' ')}
+    """
+}
 
-    # genome -> clade, taxon, lifestyle
-    info = {}
-    for row in '${genomes.join('\\n')}'.split('\\n'):   # one line, real newlines would break the indentation
-        acc, *rest = row.split('\\t')
-        info[acc] = rest
+// GO enrichment of genes lost
+process enrichment {
+    tag "${clade}"
 
-    # proteins per (genome, type, term)
-    counts = Counter()
-    for name in "${annotations.join(' ')}".split():
-        genome = os.path.basename(name).removesuffix('.annotation.tsv')
-        for line in open(name).read().splitlines()[1:]:
-            _protein, pathway, go = line.split('\\t')
-            for term in filter(None, pathway.split(',')):
-                counts[(genome, 'pathway', term)] += 1
-            for term in filter(None, go.split(';')):
-                counts[(genome, 'GO', term)] += 1
+    input:
+    tuple(clade: String, orthologs: Path, ref: Path)
+    annotation_long: Path
 
-    with open('annotation_long.tsv', 'w') as f:
-        print('clade\\ttaxon\\tlifestyle\\tgenome\\ttype\\tterm\\tn_proteins', file=f)
-        for (genome, kind, term), n in sorted(counts.items()):
-            print(*info[genome], genome, kind, term, n, sep='\\t', file=f)
+    output:
+    tuple(clade, file("${clade}_go_enrichment.tsv"), file("${clade}_go_enrichment.pdf"))
+
+    script:
+    // ref.name = <clade>.<accession>.ref.tsv
+    def ref_acc = ref.name.replace("${clade}.", '').replace('.ref.tsv', '')
+    """
+    enrichment.R ${clade} ${ref_acc} ${orthologs} ${ref} ${annotation_long}
+    """
+}
+
+// genome size vs GC%
+process plot_genomes {
+    input:
+    stats: Path
+    annotation_long: Path
+
+    output:
+    file('genome_size_gc.pdf')
+
+    script:
+    """
+    genome_plot.R ${stats} ${annotation_long}
+    """
+}
+
+// one pdf per clade: genome size vs GC (all genomes), the clade's tree and GO enrichment
+process report {
+    tag "${clade}"
+
+    input:
+    tuple(clade: String, tree: Path, enrichment: Path)
+    genome_plot: Path
+
+    output:
+    file("${clade}_report.pdf")
+
+    script:
+    """
+    pdfunite ${genome_plot} ${tree} ${enrichment} ${clade}_report.pdf
     """
 }
 
@@ -360,63 +324,51 @@ workflow {
             .map { meta, _fna, gff, _faa -> tuple(meta, gff) }
     )
 
+    // (clade, orthologs, reference table)
+    paired_ch = of_ch.orthologs
+        .map { clade, orthologs -> tuple(clade, orthologs) }
+        .combine(ref_annot_ch)
+        .filter { clade, _orthologs, ref -> ref.name.startsWith("${clade}.") }
+
     // get annotations based on the protein alignments to the reference genomes
-    annot_ch = transfer_annotation(
-        of_ch.orthologs
-            .map { clade, orthologs -> tuple(clade, orthologs) }
-            .combine(ref_annot_ch)
-            .filter { clade, _orthologs, ref -> ref.name.startsWith("${clade}.") }
-    )
+    annot_ch = transfer_annotation(paired_ch)
 
     long_ch = merge_annotation(
         annot_ch.flatMap { _clade, files -> files }.collect(),
-        genome_ch.map { meta, fna, _gff, _faa -> "${fna.baseName}\t${meta.clade}\t${meta.taxon}\t${meta.lifestyle}" }.collect()
+        genome_ch.map { meta, fna, _gff, _faa -> "${fna.baseName}|${meta.clade}|${meta.taxon}|${meta.lifestyle}" }.collect()
+    )
+
+    enrichment_ch = enrichment(paired_ch, long_ch)
+
+    genome_plot_ch = plot_genomes(stats_ch, long_ch)
+
+    // (clade, tree pdf, enrichment pdf)
+    report_ch = report(
+        tree_plot_ch
+            .map { clade, tree -> tuple(clade, tree) }
+            .combine(enrichment_ch.map { _clade, _tsv, pdf -> pdf })
+            .filter { clade, _tree, enr -> enr.name == "${clade}_go_enrichment.pdf" },
+        genome_plot_ch
     )
 
     publish:
     summaries = summary_ch
-    genomes = genome_ch
-    compleasm = compleasm_ch
-    orthologs = of_ch.sco
-    ortholog_tables = of_ch.orthologs
-    alignment = of_ch.aln
-    tree = tree_ch
     tree_plot = tree_plot_ch
-    db = db
-    stats = stats_ch
-    annotation = annot_ch
-    annotation_long = long_ch
+    genome_plot = genome_plot_ch
+    enrichment = enrichment_ch.map { clade, _tsv, pdf -> tuple(clade, pdf) }
+    report = report_ch
 }
 
 output {
     summaries {
         path { meta, _json -> "summaries/${meta.clade}" }
     }
-    genomes {
-        path { meta, _fna, _gff, _faa -> "genomes/${meta.clade}" }
-    }
-    compleasm {
-        path 'compleasm'
-    }
-    orthologs {
-        path { clade, _sco -> "orthofinder/${clade}" }
-    }
-    ortholog_tables {
-        path { clade, _orthologs -> "orthofinder/${clade}" }
-    }
-    alignment {
-        path { clade, _aln -> "orthofinder/${clade}" }
-    }
-    tree {
-        path { clade, _tree -> "tree/${clade}" }
-    }
     tree_plot {
-        path { clade, _pdf -> "tree/${clade}" }
+        path { clade, _pdf -> "plots/${clade}" }
     }
-    db { path 'db '}
-    stats {path 'stats' }
-    annotation {
-        path { clade, _ann -> "annotation/${clade}" }
+    genome_plot { path 'plots' }
+    enrichment {
+        path { clade, _pdf -> "plots/${clade}" }
     }
-    annotation_long { path 'annotation' }
+    report { path '.' }
 }
