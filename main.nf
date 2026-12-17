@@ -5,12 +5,10 @@ nextflow.enable.types = true
 // eggnog
 
 params {
-    // one row per taxon: clade, taxon, lifestyle, busco_lineage, reference_only, max_genomes
+    // one row per taxon: clade, taxon, lifestyle, busco_lineage, reference_only, max_genomes, kegg, uniprot
     input: Path = "${projectDir}/input/genomes.tsv"
     genomes: String = "${projectDir}/input/genomes/*.fna"
     odb: String = 'odb12.2'
-    egg_db: Path = "${projectDir}/eggnog/db.dmnd"
-    egg_db_dir: Path = "${projectDir}/eggnog"
 }
 
 
@@ -119,10 +117,10 @@ process fasttree {
     label 'cont2'
 
     input:
-    alignment: Path
+    tuple(clade: String, alignment: Path)
 
     output:
-    file('species_tree.nwk')
+    tuple(clade, file('species_tree.nwk'))
 
     script:
     """
@@ -130,17 +128,20 @@ process fasttree {
     """
 }
 
-// single-copy orthologs shared by all proteomes
+// single-copy orthologs shared by all proteomes of one clade
+// + alignments
 process orthofinder {
+    tag "${clade}"
     label 'cont2'
     cpus 6
 
     input:
-    proteomes: Bag<Path>
+    tuple(clade: String, proteomes: Bag<Path>)
 
     output:
-    sco = file('Single_Copy_Ortholog_Sequences')
-    aln = file('SpeciesTreeAlignment.fa')
+    sco = tuple(clade, file('Single_Copy_Ortholog_Sequences'))
+    aln = tuple(clade, file('SpeciesTreeAlignment.fa'))
+    orthologs = tuple(clade, file('Orthologs'))
 
     script:
     """
@@ -148,20 +149,22 @@ process orthofinder {
     ln -s \$(realpath ${proteomes.join(' ')}) proteomes/
     orthofinder -f proteomes -o of -n run -A mafft -t ${task.cpus}
     mv of/Results_run/Single_Copy_Ortholog_Sequences .
+    mv of/Results_run/Orthologs .
     
-    # changing internal orthofinder names to the species names
+    # changing orthofinder names to the species names
     w=of/Results_run/WorkingDirectory
     awk -F': ' 'NR==FNR {sub(/\\.faa\$/,"",\$2); id[\$1]=\$2; next} /^>/ {print ">" id[substr(\$0,2)]; next} 1' \\
         \$w/SpeciesIDs.txt \$w/Alignments_ids/SpeciesTreeAlignment.fa > SpeciesTreeAlignment.fa
     """
 }
 
+// to add: heatmaps
 process plot_tree {
     input:
-    tree: Path
+    tuple(clade: String, tree: Path)
 
     output:
-    file('tree.pdf')
+    tuple(clade, file('tree.pdf'))
 
     script:
     """
@@ -173,54 +176,142 @@ process plot_tree {
     """
 }
 
-process eggnogmapper {
-    tag "$meta.id"
-    label 'process_high'
+// KEGG pathway + GO annotation for clade reference
+// KO from KEGG, GO from UniProt
+process download_annotation {
+    tag "${meta.kegg}"
+    maxForks 1   // avoid http errors
+    maxRetries 3
 
     input:
-    tuple(meta: Map, fasta: Path)
-    tuple val(search_mode), path(db)
-    path(eggnog_data_dir)
+    tuple(meta: Map, gff: Path)
 
     output:
-    tuple val(meta), path("*.emapper.annotations")   , emit: annotations
-    // emapper.py --version reports the enclosing repository's git tag when the package sits inside one, as it does under conda.
-    tuple val("${task.process}"), val('eggnog-mapper'), eval('python -c "from importlib.metadata import version; import sys; print(version(sys.argv[1]))" eggnog-mapper'), topic: versions, emit: versions_eggnogmapper
-
-    when:
-    task.ext.when == null || task.ext.when
+    file("${meta.clade}.${gff.baseName}.ref.tsv")
 
     script:
-    def args          = task.ext.args   ?: ''
-    def prefix        = task.ext.prefix ?: "${meta.id}"
-    def is_compressed = fasta.extension == '.gz'
-    def fasta_name    = is_compressed ? fasta.baseName : "$fasta"
-    def db_flags = ['diamond': '--dmnd_db', 'novel_fams': '--dmnd_db', 'mmseqs': '--mmseqs_db', 'hmmer': '--database', 'no_search': '--annotate_hits_table', 'cache': '--cache']
-    def db_path  = (db instanceof Path && db.isDirectory()) ? "${db}/${db.name}"                    : "$db"
-    def db_arg   = db && db_flags[search_mode]              ? "${db_flags[search_mode]} ${db_path}" : ''
-    def dbmem    = task.memory.toMega() > 40000             ? '--dbmem'                             : ''
     """
-    if [ "$is_compressed" == "true" ]; then
-        gzip -c -d $fasta > $fasta_name
-    fi
+    #!/usr/bin/env python3
+    import urllib.request
 
-    emapper.py \\
-        $args \\
-        --cpu ${task.cpus} \\
-        -i ${fasta_name} \\
-        --data_dir ${eggnog_data_dir} \\
-        -m ${search_mode} \\
-        $db_arg \\
-        ${dbmem} \\
-        --output ${prefix}
+    def fetch(url):
+        return urllib.request.urlopen(url).read().decode().splitlines()
+
+    # 1. KEGG gene -> pathways   ("eco:b0114<TAB>path:eco00010")
+    #    eco00010 / fjo00010 -> map00010 to share ids
+    pathway = {}
+    for line in fetch("https://rest.kegg.jp/link/pathway/${meta.kegg}"):
+        gene, p = line.split('\\t')
+        p = 'map' + p[-5:]
+        pathway.setdefault(gene.split(':')[1], []).append(p)
+
+    # 2. KEGG gene -> GO terms, from UniProt
+    # ("eco:b1109;ecj:JW1095;<TAB>GO:0005886; GO:0008137")
+    go = {}
+    for line in fetch("https://rest.uniprot.org/uniprotkb/stream?query=proteome:${meta.uniprot}&fields=xref_kegg,go_id&format=tsv")[1:]:
+        kegg_ids, terms = line.split('\\t')
+        for k in kegg_ids.split(';'):
+            if k.startswith('${meta.kegg}:') and terms:
+                go[k.split(':')[1]] = terms.replace(' ', '')
+
+    # KEGG/UniProt use gene ids (b0001, Fjoh_0001)
+    # orthooinder uses protein ids (NP_..., WP_...)
+    kegg_id = {}   # gene -> KEGG id
+    with open("${meta.clade}.${gff.baseName}.ref.tsv", 'w') as f:
+        print('protein\\tpathway\\tgo', file=f)
+        for line in open("${gff}"):
+            if line.startswith('#'):
+                continue
+            col = line.split('\\t')
+            attr = dict(a.split('=', 1) for a in col[8].strip().split(';'))
+            if col[2] == 'gene':
+                kegg_id[attr['ID']] = attr.get('old_locus_tag', attr.get('locus_tag'))
+            if col[2] == 'CDS' and 'protein_id' in attr:
+                k = kegg_id[attr['Parent']]
+                if k in pathway or k in go:
+                    print(attr['protein_id'], ','.join(pathway.get(k, [])), go.get(k, ''), sep='\\t', file=f)
     """
+}
 
-    stub:
-    def prefix = task.ext.prefix ?: "${meta.id}"
+// copy the clade's reference annotation onto every genome of that clade through orthofinder
+// !!! a protein with several annotated orthologs takes the first one
+process transfer_annotation {
+    tag "${clade}"
+
+    input:
+    tuple(clade: String, orthologs: Path, ref: Path)
+
+    output:
+    tuple(clade, files('*.annotation.tsv'))
+
+    script:
     """
-    echo $args
+    #!/usr/bin/env python3
+    import gzip
 
-    touch ${prefix}.emapper.annotations
+    # reference table is named <clade>.<accession>.ref.tsv
+    ref_acc = "${ref.name}".removeprefix("${clade}.").removesuffix('.ref.tsv')
+
+    ann = {}   # reference protein -> (pathway, go)
+    for line in open("${ref}").read().splitlines()[1:]:
+        protein, pathway, go = line.split('\\t')
+        ann[protein] = (pathway, go)
+
+    # refernece doesn't need transfer
+    result = {ref_acc: dict(ann)}   # genome -> {protein -> (pathway, go)}
+
+    # Orthologs/<ref>.tsv.gz: Orthogroup, Species, <ref genes>, <orthologs in Species>
+    for line in gzip.open(f"${orthologs}/{ref_acc}.tsv.gz", 'rt').read().splitlines()[1:]:
+        _og, species, ref_genes, target_genes = line.split('\\t')
+        for t in target_genes.split(', '):
+            for r in ref_genes.split(', '):
+                if r in ann:
+                    result.setdefault(species, {}).setdefault(t, ann[r])
+
+    for genome, proteins in result.items():
+        with open(f"{genome}.annotation.tsv", 'w') as f:
+            print('protein\\tpathway\\tgo', file=f)
+            for protein, (pathway, go) in proteins.items():
+                print(protein, pathway, go, sep='\\t', file=f)
+    """
+}
+
+// long format for the heatmap: one row per genome and pathway/GO term
+process merge_annotation {
+    input:
+    annotations: Bag<Path>
+    genomes: Bag<String>
+
+    output:
+    file('annotation_long.tsv')
+
+    script:
+    """
+    #!/usr/bin/env python3
+    import os
+    from collections import Counter
+
+    # genome -> clade, taxon, lifestyle
+    info = {}
+    for row in '${genomes.join('\\n')}'.split('\\n'):   # one line, real newlines would break the indentation
+        acc, *rest = row.split('\\t')
+        info[acc] = rest
+
+    # proteins per (genome, type, term)
+    counts = Counter()
+    for name in "${annotations.join(' ')}".split():
+        genome = os.path.basename(name).removesuffix('.annotation.tsv')
+        for line in open(name).read().splitlines()[1:]:
+            _protein, pathway, go = line.split('\\t')
+            for term in filter(None, pathway.split(',')):
+                counts[(genome, 'pathway', term)] += 1
+            for term in filter(None, go.split(';')):
+                counts[(genome, 'GO', term)] += 1
+
+    with open('annotation_long.tsv', 'w') as f:
+        print('clade\\ttaxon\\tlifestyle\\tgenome\\ttype\\tterm\\tn_proteins', file=f)
+        for (genome, kind, term), n in sorted(counts.items()):
+            print(*info[genome], genome, kind, term, n, sep='\\t', file=f)
     """
 }
 
@@ -248,30 +339,53 @@ workflow {
     )
 
     stats_ch = stats(
-            genome_ch.map { _meta, _fna, _gff, faa -> faa }.collect()
+            genome_ch.map { _meta, fna, _gff, _faa -> fna }.collect()
     )
 
-    of_ch = orthofinder(genome_ch.map { _meta, _fna, _gff, faa -> faa }.collect())
+    // one orthofinder run per clade
+    of_ch = orthofinder(
+        genome_ch
+            .map { meta, _fna, _gff, faa -> tuple(meta.clade, faa) }
+            .groupBy()
+    )
 
     tree_ch = fasttree(of_ch.aln)
     tree_plot_ch = plot_tree(tree_ch)
 
-    
 
-    eggnog_ch = eggnogmapper(
-        channel.fromPath(params.genomes),channel.of(tuple(val ("--dmnd_db"), file(params.egg_db))), 
-        channel.fromList(params.egg_db_dir))
+    // annotation references = rows of genomes.tsv with a kegg code
+    ref_annot_ch = download_annotation(
+        genome_ch
+            .filter { meta, _fna, _gff, _faa -> meta.kegg != '-' }
+            .map { meta, _fna, gff, _faa -> tuple(meta, gff) }
+    )
+
+    // get annotations based on the protein alignments to the reference genomes
+    annot_ch = transfer_annotation(
+        of_ch.orthologs
+            .map { clade, orthologs -> tuple(clade, orthologs) }
+            .combine(ref_annot_ch)
+            .filter { clade, _orthologs, ref -> ref.name.startsWith("${clade}.") }
+    )
+
+    long_ch = merge_annotation(
+        annot_ch.flatMap { _clade, files -> files }.collect(),
+        genome_ch.map { meta, fna, _gff, _faa -> "${fna.baseName}\t${meta.clade}\t${meta.taxon}\t${meta.lifestyle}" }.collect()
+    )
 
     publish:
     summaries = summary_ch
     genomes = genome_ch
     compleasm = compleasm_ch
     orthologs = of_ch.sco
+    ortholog_tables = of_ch.orthologs
     alignment = of_ch.aln
     tree = tree_ch
     tree_plot = tree_plot_ch
     db = db
     stats = stats_ch
+    annotation = annot_ch
+    annotation_long = long_ch
 }
 
 output {
@@ -284,10 +398,25 @@ output {
     compleasm {
         path 'compleasm'
     }
-    orthologs { path 'orthofinder' }
-    alignment { path 'orthofinder' }
-    tree { path 'tree' }
-    tree_plot {path 'tree' }
+    orthologs {
+        path { clade, _sco -> "orthofinder/${clade}" }
+    }
+    ortholog_tables {
+        path { clade, _orthologs -> "orthofinder/${clade}" }
+    }
+    alignment {
+        path { clade, _aln -> "orthofinder/${clade}" }
+    }
+    tree {
+        path { clade, _tree -> "tree/${clade}" }
+    }
+    tree_plot {
+        path { clade, _pdf -> "tree/${clade}" }
+    }
     db { path 'db '}
     stats {path 'stats' }
+    annotation {
+        path { clade, _ann -> "annotation/${clade}" }
+    }
+    annotation_long { path 'annotation' }
 }

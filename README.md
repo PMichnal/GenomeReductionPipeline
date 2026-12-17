@@ -1,3 +1,6 @@
+Notes:
+at least 4 genomes for each clade
+
 
 # containers
 
