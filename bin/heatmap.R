@@ -1,10 +1,12 @@
 #!/usr/bin/env Rscript
 # Heatmap: % of the clade reference's genes kept in every KEGG pathway
-# usage: heatmap.R annotation_long.tsv
+# usage: heatmap.R clade annotation_long.tsv
 library(ggplot2)
 
 args <- commandArgs(trailingOnly = TRUE)
-d <- read.delim(args[1], colClasses = c(taxon = "character"))
+cl <- args[1]
+d <- read.delim(args[2], colClasses = c(taxon = "character"))
+d <- d[d$clade == cl, ]
 
 # pathways to show: KEGG id, name, group (edit this list to add or remove rows)
 paths <- read.csv(strip.white = TRUE, text = "
@@ -52,7 +54,7 @@ map02040,Flagellar assembly,Environment
 
 genomes <- unique(d[, c("clade", "taxon", "lifestyle", "genome")])
 p <- d[d$type == "pathway", ]
-if (nrow(p) == 0) stop("no rows with type == 'pathway' in ", args[1])
+if (nrow(p) == 0) stop("no rows with type == 'pathway' for ", cl, " in ", args[2])
 
 # reference of a clade = its free-living genome with the most annotated terms
 free <- d[d$lifestyle == "free-living", ]
@@ -90,4 +92,4 @@ plot <- ggplot(m, aes(genome, name, fill = kept)) +
           strip.text.y = element_text(angle = 0, hjust = 0),
           plot.title.position = "plot")
 
-ggsave("pathway_heatmap.pdf", plot, width = 6.5 + 0.45 * nrow(genomes), height = 10)
+ggsave(paste0(cl, "_pathway_heatmap.pdf"), plot, width = 6.5 + 0.45 * nrow(genomes), height = 10)

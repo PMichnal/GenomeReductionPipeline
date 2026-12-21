@@ -53,8 +53,13 @@ bp  <- go2ont(unique(t2g$GO)) |> filter(Ontology == "BP")
 t2g <- t2g |> filter(GO %in% bp$go_id) |> select(GO, Gene)
 t2n <- go2term(unique(t2g$GO))
 
+# maxGSSize: skip terms with more
 res <- compareCluster(lost, fun = "enricher",
-                      universe = universe, TERM2GENE = t2g, TERM2NAME = t2n)
+                      universe = universe, TERM2GENE = t2g, TERM2NAME = t2n,
+                      maxGSSize = 150)
 
 write.table(as.data.frame(res), paste0(clade, "_go_enrichment.tsv"), sep = "\t", quote = FALSE, row.names = FALSE)
-ggplot2::ggsave(paste0(clade, "_go_enrichment.pdf"), dotplot(res, showCategory = 10), width = 9, height = 8)
+p <- dotplot(res, showCategory = 10) +
+  ggplot2::theme(axis.text.x = ggplot2::element_text(angle = 90, hjust = 1, vjust = 0.5, size = 7))
+ggplot2::ggsave(paste0(clade, "_go_enrichment.pdf"), p,
+                width = 5 + 0.25 * length(lost), height = 9, limitsize = FALSE)

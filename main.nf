@@ -159,21 +159,20 @@ process orthofinder {
     """
 }
 
-// to add: heatmaps
+// species tree + KEGG pathway heatmap
 process plot_tree {
+    tag "${clade}"
+
     input:
     tuple(clade: String, tree: Path)
+    annotation_long: Path
 
     output:
     tuple(clade, file("${clade}_tree.pdf"))
 
     script:
     """
-    #!/usr/bin/env Rscript
-    library(ggtree)
-    t <- read.tree("${tree}")
-    p <- ggtree(t) + geom_tiplab()
-    ggsave("${clade}_tree.pdf", p, width = 8, height = 6)
+    heat_mapa_drzewo.R ${clade} ${tree} ${annotation_long}
     """
 }
 
@@ -264,15 +263,18 @@ process plot_genomes {
 
 // KEGG pathways kept in every genome, relative to the clade reference
 process plot_heatmap {
+    tag "${clade}"
+
     input:
+    clade: String
     annotation_long: Path
 
     output:
-    file('pathway_heatmap.pdf')
+    tuple(clade, file("${clade}_pathway_heatmap.pdf"))
 
     script:
     """
-    heatmap.R ${annotation_long}
+    heatmap.R ${clade} ${annotation_long}
     """
 }
 
@@ -281,9 +283,8 @@ process report {
     tag "${clade}"
 
     input:
-    tuple(clade: String, tree: Path, enrichment: Path)
+    tuple(clade: String, tree: Path, heatmap: Path, enrichment: Path)
     genome_plot: Path
-    heatmap: Path
 
     output:
     file("${clade}_report.pdf")
@@ -329,7 +330,6 @@ workflow {
     )
 
     tree_ch = fasttree(of_ch.aln)
-    tree_plot_ch = plot_tree(tree_ch)
 
 
     // annotation references = rows of genomes.tsv with a kegg code
@@ -355,17 +355,21 @@ workflow {
 
     enrichment_ch = enrichment(paired_ch, long_ch)
 
-    genome_plot_ch = plot_genomes(stats_ch, long_ch)
-    heatmap_ch = plot_heatmap(long_ch)
+    tree_plot_ch = plot_tree(tree_ch, long_ch)
 
-    // (clade, tree pdf, enrichment pdf)
+    genome_plot_ch = plot_genomes(stats_ch, long_ch)
+    heatmap_ch = plot_heatmap(tree_ch.map { clade, _tree -> clade }, long_ch)
+
+    // (clade, tree pdf, heatmap pdf, enrichment pdf)
     report_ch = report(
         tree_plot_ch
             .map { clade, tree -> tuple(clade, tree) }
+            .combine(heatmap_ch.map { _clade, pdf -> pdf })
+            .filter { clade, _tree, hm -> hm.name == "${clade}_pathway_heatmap.pdf" }
+            .map { clade, tree, hm -> tuple(clade, tree, hm) }
             .combine(enrichment_ch.map { _clade, _tsv, pdf -> pdf })
-            .filter { clade, _tree, enr -> enr.name == "${clade}_go_enrichment.pdf" },
-        genome_plot_ch,
-        heatmap_ch
+            .filter { clade, _tree, _hm, enr -> enr.name == "${clade}_go_enrichment.pdf" },
+        genome_plot_ch
     )
 
     publish:
@@ -385,7 +389,9 @@ output {
         path { clade, _pdf -> "plots/${clade}" }
     }
     genome_plot { path 'plots' }
-    heatmap { path 'plots' }
+    heatmap {
+        path { clade, _pdf -> "plots/${clade}" }
+    }
     enrichment {
         path { clade, _pdf -> "plots/${clade}" }
     }
