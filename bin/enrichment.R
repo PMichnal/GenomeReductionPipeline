@@ -59,7 +59,9 @@ res <- compareCluster(lost, fun = "enricher",
                       maxGSSize = 150)
 
 write.table(as.data.frame(res), paste0(clade, "_go_enrichment.tsv"), sep = "\t", quote = FALSE, row.names = FALSE)
-p <- dotplot(res, showCategory = 10) +
-  ggplot2::theme(axis.text.x = ggplot2::element_text(angle = 90, hjust = 1, vjust = 0.5, size = 7))
+p <- dotplot(res, showCategory = 10, label_format = 70) +
+  ggplot2::theme(axis.text.x = ggplot2::element_text(angle = 90, hjust = 1, vjust = 0.5, size = 7),
+                 axis.text.y = ggplot2::element_text(size = 9))
+n_terms <- length(unique(p$data$Description))
 ggplot2::ggsave(paste0(clade, "_go_enrichment.pdf"), p,
-                width = 5 + 0.25 * length(lost), height = 9, limitsize = FALSE)
+                width = 8 + 0.25 * length(lost), height = 3 + 0.3 * n_terms, limitsize = FALSE)
