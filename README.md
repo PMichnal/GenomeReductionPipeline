@@ -58,5 +58,5 @@ Databases:
 ## Authors
 
 - Maria Trzcińska ([@trzcinkaa](https://github.com/trzcinkaa))
-- Piotr Ślęzak ([@sledz7]https://github.com/sledz7)
+- Piotr Ślęzak ([@sledz7](https://github.com/sledz7))
 - Piotr Michnal ([@PMichnal](https://github.com/PMichnal))
